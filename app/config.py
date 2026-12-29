@@ -34,7 +34,7 @@ class Settings:
     context_max_bytes: int = 24000
     schedule_path: str = "data/schedule.json"
     schedule_timezone: str = "Europe/Moscow"
-    mcp_timeout: int = 20
+    mcp_timeout: int = 45
     weather_timeout: int = 10
 
     @classmethod
@@ -152,6 +152,6 @@ class Settings:
             context_max_bytes=positive("CONTEXT_MAX_BYTES", 24000),
             schedule_path=value("SCHEDULE_PATH", "data/schedule.json"),
             schedule_timezone=schedule_timezone,
-            mcp_timeout=positive("MCP_TIMEOUT", 20),
+            mcp_timeout=positive("MCP_TIMEOUT", 45),
             weather_timeout=positive("WEATHER_TIMEOUT", 10),
         )

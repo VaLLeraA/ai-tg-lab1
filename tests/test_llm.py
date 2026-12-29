@@ -4,6 +4,7 @@ import pytest
 from aiohttp import web
 
 from app.config import Settings
+from app.lab3_models import RouteDecision
 from app.llm import LLMClient, LLMError
 
 
@@ -221,4 +222,57 @@ async def test_provider_content_filter_is_explicit_and_not_retried(api):
     }
     with pytest.raises(LLMError, match="content_filtered"):
         await client.agent_turn([], 0.3, [])
+    assert len(requests) == 1
+
+
+async def test_structured_response_uses_requested_pydantic_schema(api):
+    client, state, requests = api
+    state["response"] = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": (
+                        '{"target":"schedule","reason":"schedule_request","confidence":0.95}'
+                    ),
+                },
+                "finish_reason": "stop",
+            }
+        ]
+    }
+
+    result = await client.structured(
+        [{"role": "user", "content": "Что у меня сегодня?"}],
+        0.0,
+        RouteDecision,
+    )
+
+    assert result == {
+        "target": "schedule",
+        "reason": "schedule_request",
+        "confidence": 0.95,
+    }
+    body = requests[0][0]
+    assert body["response_format"]["json_schema"]["strict"] is True
+    assert body["response_format"]["json_schema"]["schema"] == (RouteDecision.model_json_schema())
+    assert "tools" not in body
+
+
+async def test_structured_response_rejects_invalid_contract(api):
+    client, state, requests = api
+    state["response"] = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": ('{"target":"admin","reason":"invalid_target","confidence":0.95}'),
+                },
+                "finish_reason": "stop",
+            }
+        ]
+    }
+
+    with pytest.raises(LLMError, match="transport_or_format"):
+        await client.structured([], 0.0, RouteDecision)
+
     assert len(requests) == 1

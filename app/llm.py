@@ -10,6 +10,7 @@ from typing import Protocol
 
 import aiohttp
 import certifi
+from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
 
@@ -57,6 +58,29 @@ class LLMClient:
         except (KeyError, IndexError, TypeError):
             raise LLMError("transport_or_format") from None
 
+    async def structured(
+        self,
+        messages: list[dict],
+        temperature: float,
+        response_model: type[BaseModel],
+    ) -> dict:
+        data = await self.generate(messages, temperature, response_model=response_model)
+        try:
+            choice = data["choices"][0]
+            if choice.get("finish_reason") == "content_filter":
+                raise LLMError("content_filtered")
+            if choice.get("finish_reason") != "stop":
+                raise LLMError("incomplete_response")
+            content = choice["message"]["content"]
+            if not isinstance(content, str) or not content.strip():
+                raise LLMError("empty_or_incomplete")
+            parsed = response_model.model_validate(json.loads(content), strict=True)
+            return parsed.model_dump(mode="python")
+        except LLMError:
+            raise
+        except (KeyError, IndexError, TypeError, ValueError, ValidationError):
+            raise LLMError("transport_or_format") from None
+
     async def agent_turn(self, messages: list[dict], temperature: float, tools: list[dict]) -> dict:
         data = await self.generate(messages, temperature, tools)
         try:
@@ -97,7 +121,12 @@ class LLMClient:
             raise LLMError("transport_or_format") from None
 
     async def generate(
-        self, messages: list[dict], temperature: float, tools=None, reply_schema: bool = False
+        self,
+        messages: list[dict],
+        temperature: float,
+        tools=None,
+        reply_schema: bool = False,
+        response_model: type[BaseModel] | None = None,
     ) -> dict:
         if self.session is None:
             ssl_context = ssl.create_default_context(cafile=certifi.where())
@@ -124,15 +153,17 @@ class LLMClient:
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
-        if reply_schema:
-            from app.agent import TextDecision
+        if reply_schema or response_model is not None:
+            if response_model is None:
+                from app.agent import TextDecision
 
+                response_model = TextDecision
             payload["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {
-                    "name": "agent_reply",
+                    "name": response_model.__name__.lower(),
                     "strict": True,
-                    "schema": TextDecision.model_json_schema(),
+                    "schema": response_model.model_json_schema(),
                 },
             }
         try:
@@ -166,8 +197,12 @@ class LLMClient:
             )
             raise
         except (
-            TimeoutError, aiohttp.ClientError, ValueError,
-            KeyError, IndexError, TypeError,
+            TimeoutError,
+            aiohttp.ClientError,
+            ValueError,
+            KeyError,
+            IndexError,
+            TypeError,
         ) as exc:
             logger.warning(
                 "LLM failure request=%s code=transport_or_format error_type=%s elapsed=%.2f",

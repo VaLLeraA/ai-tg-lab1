@@ -14,6 +14,11 @@ from app.config import Settings
 from app.db import create_pool
 from app.lab2_models import INPUT_MODELS, OUTPUT_MODELS, AgentError
 from app.lab2_repository import AgentRepository
+from app.materials import (
+    MaterialService,
+    MaterialsResult,
+    SearchArgs,
+)
 from app.mcp_auth import verify_capability
 from app.tool_services import ScheduleService, WeatherService
 
@@ -30,6 +35,8 @@ DESCRIPTIONS = {
     "add_reminder": "Подготовить напоминание: text — только содержание без слова Напомни; "
     "remind_at — точные ISO дата и время с offset сохранённого часового пояса. "
     "Неполную дату/время уточни. Приложение запросит подтверждение перед созданием.",
+    "search_materials": "Поиск только по фиксированному корпусу учебных материалов. "
+    "Не открывает произвольные файлы и пути.",
 }
 
 TOOL_PRESENTATIONS = {
@@ -51,7 +58,17 @@ TOOL_PRESENTATIONS = {
         "summary": "Сохранение напоминания после вашего подтверждения.",
         "example": "Через два часа напомни сделать перерыв.",
     },
+    "search_materials": {
+        "title": "Учебные материалы",
+        "icon": "📖",
+        "summary": "Поиск по фиксированному корпусу учебных документов.",
+        "example": "Найди в материалах информацию про MCP.",
+    },
 }
+
+
+MCP_INPUT_MODELS = {**INPUT_MODELS, "search_materials": SearchArgs}
+MCP_OUTPUT_MODELS = {**OUTPUT_MODELS, "search_materials": MaterialsResult}
 
 
 def tool_definitions() -> list[types.Tool]:
@@ -61,8 +78,8 @@ def tool_definitions() -> list[types.Tool]:
             title=TOOL_PRESENTATIONS[name]["title"],
             description=description,
             meta={"ui": TOOL_PRESENTATIONS[name]},
-            input_schema=INPUT_MODELS[name].model_json_schema(),
-            output_schema=OUTPUT_MODELS[name].model_json_schema(),
+            input_schema=MCP_INPUT_MODELS[name].model_json_schema(),
+            output_schema=MCP_OUTPUT_MODELS[name].model_json_schema(),
             annotations=types.ToolAnnotations(
                 read_only_hint=name != "add_reminder", destructive_hint=False, idempotent_hint=True
             ),
@@ -71,9 +88,18 @@ def tool_definitions() -> list[types.Tool]:
     ]
 
 
-def make_server(settings: Settings, secret: str, *, weather=None, schedule=None, repository=None):
+def make_server(
+    settings: Settings,
+    secret: str,
+    *,
+    weather=None,
+    schedule=None,
+    repository=None,
+    materials=None,
+):
     weather = weather or WeatherService(settings.weather_timeout)
     schedule = schedule or ScheduleService(settings.schedule_path, settings.schedule_timezone)
+    materials = materials or MaterialService()
 
     @asynccontextmanager
     async def lifespan(server):
@@ -93,13 +119,15 @@ def make_server(settings: Settings, secret: str, *, weather=None, schedule=None,
 
     async def call_tool(ctx, params):
         try:
-            if params.name not in INPUT_MODELS:
+            if params.name not in MCP_INPUT_MODELS:
                 raise AgentError("unknown_tool")
-            args = INPUT_MODELS[params.name].model_validate(params.arguments or {}, strict=True)
+            args = MCP_INPUT_MODELS[params.name].model_validate(params.arguments or {}, strict=True)
             if params.name == "get_weather":
                 result = await weather.weather(args.city)
             elif params.name == "get_schedule":
                 result = schedule.day(args.date)
+            elif params.name == "search_materials":
+                result = materials.search(args)
             else:
                 meta = (ctx.meta or {}).get("lab2", {})
                 action_id = verify_capability(secret, meta)
@@ -132,19 +160,29 @@ def make_server(settings: Settings, secret: str, *, weather=None, schedule=None,
                     uri="schedule://current-week",
                     name="Расписание текущей недели",
                     mime_type="application/json",
-                )
+                ),
+                types.Resource(
+                    uri="materials://catalog",
+                    name="Каталог учебных материалов",
+                    mime_type="application/json",
+                ),
             ]
         )
 
     async def read_resource(ctx, params):
-        if str(params.uri) != "schedule://current-week":
+        uri = str(params.uri)
+        if uri == "schedule://current-week":
+            value = schedule.week().model_dump_json()
+        elif uri == "materials://catalog":
+            value = materials.catalog().model_dump_json()
+        else:
             raise ValueError("unknown_resource")
         return types.ReadResourceResult(
             contents=[
                 types.TextResourceContents(
                     uri=params.uri,
                     mime_type="application/json",
-                    text=schedule.week().model_dump_json(),
+                    text=value,
                 )
             ]
         )

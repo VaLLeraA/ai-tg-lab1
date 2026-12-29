@@ -1,5 +1,6 @@
 """MCP discovery и проверка контрактов; доверенные metadata отделены от arguments."""
 
+import asyncio
 import logging
 import secrets
 import sys
@@ -7,7 +8,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 import jsonschema
-from mcp import Client, StdioServerParameters
+from mcp import Client, StdioServerParameters, types
 
 from app.config import Settings
 from app.lab2_models import AgentError
@@ -22,20 +23,64 @@ class ToolGateway:
         self.tools = {}
         self.resources = []
         self.available = False
+        self._refresh_lock = asyncio.Lock()
 
-    async def discover(self):
-        tools = await self.client.list_tools()
-        resources = await self.client.list_resources()
-        self.tools = {tool.name: tool for tool in tools.tools}
-        for tool in self.tools.values():
+    async def _discover(self):
+        tools_result = await self.client.list_tools(cache_mode="refresh")
+        resources_result = await self.client.list_resources(cache_mode="refresh")
+
+        tools = {tool.name: tool for tool in tools_result.tools}
+        for tool in tools.values():
             if not tool.output_schema:
                 raise AgentError("missing_output_schema")
             jsonschema.Draft202012Validator.check_schema(tool.input_schema)
             jsonschema.Draft202012Validator.check_schema(tool.output_schema)
-        self.resources = [str(r.uri) for r in resources.resources]
-        if "schedule://current-week" not in self.resources:
+
+        resources = [str(resource.uri) for resource in resources_result.resources]
+        required_resources = {"schedule://current-week", "materials://catalog"}
+        if not required_resources.issubset(resources):
             raise AgentError("missing_resource")
+
+        # Публикуем новый набор только после успешной проверки целиком.
+        self.tools = tools
+        self.resources = resources
         self.available = True
+
+    async def discover(self):
+        async with self._refresh_lock:
+            await self._discover()
+
+    async def refresh(self):
+        async with self._refresh_lock:
+            try:
+                await self._discover()
+            except Exception:
+                self.available = False
+                self.tools = {}
+                self.resources = []
+                logger.warning("MCP refresh failed; code=discovery")
+                raise AgentError("mcp_unavailable") from None
+
+    async def read(self, uri):
+        if not self.available or uri not in self.resources:
+            raise AgentError("unknown_resource")
+        try:
+            result = await self.client.read_resource(uri, cache_mode="refresh")
+            if len(result.contents) != 1:
+                raise AgentError("invalid_resource_result")
+            content = result.contents[0]
+            if (
+                not isinstance(content, types.TextResourceContents)
+                or not isinstance(content.text, str)
+                or content.mime_type != "application/json"
+            ):
+                raise AgentError("invalid_resource_result")
+            return content.text
+        except AgentError:
+            raise
+        except Exception:
+            logger.warning("MCP resource read failed; code=connection_or_protocol")
+            raise AgentError("mcp_unavailable") from None
 
     def schemas(self):
         if not self.available:
@@ -64,6 +109,7 @@ class ToolGateway:
 
     async def call(self, name, args, action_id=None):
         self.validate(name, args)
+        tool = self.tools[name]
         meta = {"lab2": capability(self.secret, action_id)} if action_id else None
         try:
             result = await self.client.call_tool(
@@ -72,7 +118,7 @@ class ToolGateway:
             if result.is_error:
                 raise AgentError("tool_failed")
             data = result.structured_content
-            jsonschema.validate(data, self.tools[name].output_schema)
+            jsonschema.validate(data, tool.output_schema)
             return data
         except AgentError:
             raise
