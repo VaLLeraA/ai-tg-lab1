@@ -221,10 +221,14 @@ class Agent:
                     raise AgentError("call_limit")
                 try:
                     proposed = [
-                        NativeCall.model_validate(c, strict=True).model_dump(exclude={"index"})
+                        NativeCall.model_validate(c, strict=True).model_dump(
+                            exclude={"index"},
+                            exclude_none=True,
+                        )
                         for c in proposed
                     ]
                 except ValidationError:
+                    logger.warning("Agent validation stage=native_call")
                     raise AgentError("invalid_arguments") from None
                 messages.append(
                     {"role": "assistant", "content": message.get("content"), "tool_calls": proposed}
@@ -235,12 +239,18 @@ class Agent:
                         args = json.loads(call["function"]["arguments"])
                         call_id = call["id"]
                     except (KeyError, TypeError, ValueError):
+                        logger.warning("Agent validation stage=arguments_decode")
                         raise AgentError("invalid_arguments") from None
                     action = "call_tool"
-                    self.gateway.validate(tool, args)
+                    try:
+                        self.gateway.validate(tool, args)
+                    except AgentError:
+                        logger.warning("Agent validation stage=json_schema tool=%s", tool)
+                        raise
                     try:
                         parsed = INPUT_MODELS[tool].model_validate(args, strict=True)
                     except (ValidationError, KeyError):
+                        logger.warning("Agent validation stage=pydantic tool=%s", tool)
                         raise AgentError("invalid_arguments") from None
                     args = parsed.model_dump()
                     if tool == "add_reminder":

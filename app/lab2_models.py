@@ -21,10 +21,15 @@ class NativeFunction(StrictModel):
 
 
 class NativeCall(StrictModel):
+    # Провайдеры могут добавлять метаданные к оболочке tool call.
+    # Аргументы самой функции по-прежнему проверяются строгой схемой.
+    model_config = ConfigDict(extra="ignore")
+
     id: str = Field(min_length=1, max_length=200)
     type: Literal["function"]
     function: NativeFunction
     index: int | None = Field(default=None, ge=0)
+    extra_content: dict[str, object] | None = None
 
 
 ShortText = Annotated[str, Field(min_length=1, max_length=500)]

@@ -2,12 +2,14 @@
 
 import json
 import logging
+import ssl
 import time
 import uuid
 from dataclasses import dataclass
 from typing import Protocol
 
 import aiohttp
+import certifi
 
 from app.config import Settings
 
@@ -98,8 +100,11 @@ class LLMClient:
         self, messages: list[dict], temperature: float, tools=None, reply_schema: bool = False
     ) -> dict:
         if self.session is None:
+            ssl_context = ssl.create_default_context(cafile=certifi.where())
+            connector = aiohttp.TCPConnector(ssl=ssl_context)
             self.session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=self.settings.llm_timeout),
+                connector=connector,
             )
         request_id = uuid.uuid4().hex
         started = time.monotonic()
@@ -138,6 +143,10 @@ class LLMClient:
                 allow_redirects=False,
             ) as response:
                 if response.status != 200:
+                    logger.warning(
+                        "LLM HTTP error status=%s",
+                        response.status,
+                    )
                     raise LLMError(f"http_{response.status}")
                 # Ограничение памяти при ошибочном/аномально большом ответе провайдера.
                 raw = bytearray()
@@ -156,10 +165,14 @@ class LLMClient:
                 time.monotonic() - started,
             )
             raise
-        except (TimeoutError, aiohttp.ClientError, ValueError, KeyError, IndexError, TypeError):
+        except (
+            TimeoutError, aiohttp.ClientError, ValueError,
+            KeyError, IndexError, TypeError,
+        ) as exc:
             logger.warning(
-                "LLM failure request=%s code=transport_or_format elapsed=%.2f",
+                "LLM failure request=%s code=transport_or_format error_type=%s elapsed=%.2f",
                 request_id,
+                type(exc).__name__,
                 time.monotonic() - started,
             )
             raise LLMError("transport_or_format") from None

@@ -17,6 +17,8 @@ from app.lab2_repository import AgentRepository
 from app.mcp_auth import verify_capability
 from app.tool_services import ScheduleService, WeatherService
 
+logger = logging.getLogger(__name__)
+
 DESCRIPTIONS = {
     "get_weather": "Текущая погода, температура, ветер и условия в городе. "
     "Также для вопроса о зонте. city: именительный падеж; если указана страна, "
@@ -106,12 +108,19 @@ def make_server(settings: Settings, secret: str, *, weather=None, schedule=None,
                 content=[types.TextContent(type="text", text=result.model_dump_json())],
                 structured_content=result.model_dump(mode="json"),
             )
-        except (AgentError, ValidationError):
+        except (AgentError, ValidationError) as exc:
+            code = str(exc) if isinstance(exc, AgentError) else "validation"
+            logger.warning("MCP tool rejected tool=%s code=%s", params.name, code)
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text="invalid_or_denied")], is_error=True
             )
-        except Exception:
-            # Не включаем аргументы/исключение/DSN в stderr MCP-библиотеки.
+        except Exception as exc:
+            # Не логируем текст исключения, аргументы или DSN.
+            logger.error(
+                "MCP tool failed tool=%s error_type=%s",
+                params.name,
+                type(exc).__name__,
+            )
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text="service_unavailable")], is_error=True
             )
@@ -157,7 +166,7 @@ async def main():
     values["BOT_TOKEN"] = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk"
     settings = Settings.load(os.devnull, environ=values)
     server = make_server(settings, os.environ.get("MCP_ACTION_SECRET", ""))
-    logging.basicConfig(level=logging.CRITICAL)
+    logging.basicConfig(level=logging.WARNING)
     async with stdio_server() as (reader, writer):
         await server.run(reader, writer, server.create_initialization_options())
 

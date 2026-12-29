@@ -120,7 +120,10 @@ async def smoke(settings):
         return {
             "date": datetime.now(UTC).isoformat(),
             "telegram_transport": "synthetic; no external Telegram requests",
-            "backend": "real YandexGPT, real stdio MCP, isolated real PostgreSQL",
+            "backend": (
+    f"real LLM ({settings.llm_model.rsplit(chr(47), 1)[-1]}), "
+    "real stdio MCP, isolated real PostgreSQL"
+),
             "results": results,
             "reminders_after_two_confirmations": 1,
         }
